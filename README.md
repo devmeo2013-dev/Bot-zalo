@@ -12,9 +12,20 @@
 ## Bot nhóm Zalo Bot Creator (không phải Zalo OA)
 Bot được tạo từ tiện ích **Zalo Bot Creator/Manager**: tìm OA "Zalo Bot Manager" trong Zalo → menu chat → "Tạo bot" → đặt tên bắt đầu bằng chữ "Bot" → Zalo gửi **Bot Token** dạng `<số>:<chuỗi bí mật>`.
 - Link mời vào nhóm chỉ dùng để thêm bot vào nhóm. Bot gửi tin vào nhóm bằng **chat_id của nhóm**, không dùng link mời.
-- Lấy chat_id nhóm: điền `ZALO_BOT_TOKEN` trên Render trước, mở `https://bot-zalo-xlh4.onrender.com/get-group-id`, @mention bot trong nhóm một câu (ví dụ `@Bot gửi đề`), tải lại trang để thấy Chat ID, rồi điền vào `ZALO_GROUP_CHAT_ID` và Save.
-- Biến môi trường cần: `ZALO_BOT_TOKEN`, `ZALO_GROUP_CHAT_ID`. Đừng gửi token qua chat/GitHub; coi token như mật khẩu.
+- Biến môi trường cần trên Render: `ZALO_BOT_TOKEN`, `ZALO_WEBHOOK_SECRET_TOKEN`, `ZALO_GROUP_CHAT_ID`. Đừng gửi token/secret qua chat/GitHub; coi như mật khẩu, chỉ điền trong Render Environment.
 - Tài liệu API: https://bot.zaloplatforms.com/en/docs/apis/sendFile/ (gửi file PDF vào nhóm, tối đa 50MB).
+
+## Lấy Chat ID nhóm qua Webhook (không dùng getUpdates)
+Khi bot đã có Webhook, Zalo trả lỗi 400 cho API `getUpdates` ("You cannot use this API while a webhook is set"). **Giữ nguyên Webhook đang hoạt động — không xóa Webhook để dùng polling.** Bot lấy Chat ID theo cách sau:
+
+1. Trong Zalo Bot Creator/Manager, đặt (hoặc giữ nguyên) Webhook URL là `https://bot-zalo-xlh4.onrender.com/webhook` và đặt Secret Token cho Webhook.
+2. Trên Render Environment, điền `ZALO_WEBHOOK_SECRET_TOKEN` với giá trị **khớp hệt** Secret Token ở bước 1, cùng `ZALO_BOT_TOKEN` của bot. Giá trị secret chỉ nằm trên Render/Zalo, không nằm trong Git.
+3. Mở `https://bot-zalo-xlh4.onrender.com/get-group-id`. Trang này chỉ đọc Chat ID đã được Webhook lưu trong SQLite, không gọi `getUpdates`.
+4. Vào nhóm Zalo đã có bot, **@mention bot** và gửi một tin (ví dụ `@Bot gửi đề`). Webhook sẽ lưu Chat ID nhóm.
+5. Tải lại trang `/get-group-id` (nút "Tải lại / Quét lại nhóm"), copy Chat ID của nhóm rồi điền vào `ZALO_GROUP_CHAT_ID` trên Render và Save.
+6. Sau khi Render deploy lại, có thể đặt tạm `SEND_ON_START=true` để gửi thử một đợt PDF, rồi đổi về `false` để tránh gửi lại lúc khởi động.
+
+Endpoint `POST /webhook` kiểm tra header `X-Bot-Api-Secret-Token` bằng so sánh an toàn (`hmac.compare_digest`); sai/thiếu secret sẽ bị trả 401. Trang `/get-group-id` không hiển thị bất kỳ phần nào của Bot Token hay Secret Token.
 
 ## Tự động lấy đề từ nhiều nguồn (đã cài sẵn)
 Mỗi chu kỳ, bot tự gom đề theo thứ tự:
@@ -28,8 +39,8 @@ Biến cấu hình: `ENABLE_OPEN_SOURCES=true/false`, `GENERATE_FALLBACK=true/fa
 ## Quan trọng trước khi chạy
 1. Đây là bot Zalo Bot Creator (Zalo Bot Platform), không phải Zalo OA và không phải token tài khoản cá nhân.
 2. Tạo bot trong Zalo Bot Manager, lấy Bot Token dạng `<số>:<chuỗi>`, thêm bot vào nhóm bằng link mời.
-3. Điền `ZALO_BOT_TOKEN` trên Render, mở trang `/get-group-id` để lấy chat_id nhóm, rồi điền `ZALO_GROUP_CHAT_ID`.
-4. Tạo `.env` từ `.env.example` khi chạy local, điền hai biến trên.
+3. Điền `ZALO_BOT_TOKEN` và `ZALO_WEBHOOK_SECRET_TOKEN` trên Render (secret phải khớp với Secret Token Webhook ở Zalo), đặt Webhook URL là `https://bot-zalo-xlh4.onrender.com/webhook`, rồi @mention bot trong nhóm và mở `/get-group-id` để lấy Chat ID, sau đó điền `ZALO_GROUP_CHAT_ID`.
+4. Tạo `.env` từ `.env.example` khi chạy local, điền các biến trên.
 5. Cài font DejaVu Sans trên Linux nếu chưa có: `sudo apt-get install fonts-dejavu-core`.
 6. Cài thư viện: `pip install -r requirements.txt`.
 7. Điền ngân hàng đề vào `data/questions.json` theo schema bên dưới.

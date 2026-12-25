@@ -82,42 +82,11 @@ class ZaloBot:
         r.raise_for_status()
         return self._check(r.json())
 
-    def get_updates(self, timeout=0):
-        """Lấy các tin nhắn gần đây để tìm chat_id của nhóm (dùng cho /get-group-id)."""
-        r = self.session.get(self._url("getUpdates"), params={"timeout": timeout}, timeout=timeout + 30)
-        r.raise_for_status()
-        data = r.json()
-        if not data.get("ok"):
-            raise ZaloAPIError(f"getUpdates lỗi code={data.get('error_code')}: {data.get('description') or data}")
-        return data.get("result", [])
-
-
-def find_group_chats(bot_token, limit=20):
-    """Quét getUpdates, trả về danh sách chat_id kèm gợi ý loại chat.
-
-    Trong nhóm phải @mention bot (hoặc nhắn lệnh) thì tin mới vào getUpdates
-    tuỳ cài đặt bot, nên hãy @mention bot một câu trong nhóm trước khi mở trang.
-    """
-    bot = ZaloBot(bot_token, "scan-only")
-    updates = bot.get_updates(timeout=0)
-    found = []
-    seen = set()
-    for upd in updates[-100:]:
-        msg = upd.get("message") or {}
-        chat = msg.get("chat") or {}
-        chat_id = str(chat.get("id") or msg.get("chat_id") or "")
-        if not chat_id or chat_id in seen:
-            continue
-        seen.add(chat_id)
-        found.append({
-            "chat_id": chat_id,
-            "type": chat.get("type", ""),
-            "title": chat.get("title") or chat.get("name") or "",
-            "text": (msg.get("text") or "")[:80],
-        })
-        if len(found) >= limit:
-            break
-    return found
+    # Lưu ý: KHÔNG dùng getUpdates để lấy chat_id nữa. Khi bot đã có
+    # Webhook, Zalo trả lỗi 400 cho getUpdates. Chat ID của nhóm được
+    # nhận qua POST /webhook và lưu trong SQLite (webhook_store.py),
+    # trang /get-group-id chỉ đọc dữ liệu đã lưu đó. Tuyệt đối không
+    # xóa Webhook trong Zalo Bot Creator/Manager để dùng polling.
 
 
 # Tên cũ để tương thích nếu còn chỗ nào import ZaloOA

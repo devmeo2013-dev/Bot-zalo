@@ -11,6 +11,8 @@ services:
         value: 3.12.3
       - key: ZALO_BOT_TOKEN
         sync: false
+      - key: ZALO_WEBHOOK_SECRET_TOKEN
+        sync: false
       - key: ZALO_GROUP_CHAT_ID
         sync: false
       - key: INTERVAL_HOURS
