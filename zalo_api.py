@@ -66,18 +66,21 @@ class ZaloBot:
         r.raise_for_status()
         return self._check(r.json())
 
-    def send_file(self, pdf_path, caption=""):
-        """Gửi PDF vào nhóm bằng multipart/form-data tới sendFile."""
-        file_name = os.path.basename(pdf_path)
+    def send_file(self, file_path, caption=""):
+        """Gửi tệp (PDF/ZIP) vào nhóm bằng multipart/form-data tới sendFile."""
+        file_name = os.path.basename(file_path)
+        lower = file_name.lower()
+        mime = "application/pdf" if lower.endswith(".pdf") else (
+            "application/zip" if lower.endswith(".zip") else "application/octet-stream")
         form = {"chat_id": self.chat_id, "file_name": file_name}
         if caption:
             form["caption"] = caption[:2000]
-        with open(pdf_path, "rb") as f:
+        with open(file_path, "rb") as f:
             r = self.session.post(
                 self._url("sendFile"),
                 data=form,
-                files={"file": (file_name, f, "application/pdf")},
-                timeout=120,
+                files={"file": (file_name, f, mime)},
+                timeout=180,
             )
         r.raise_for_status()
         return self._check(r.json())

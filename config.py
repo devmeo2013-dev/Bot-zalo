@@ -22,12 +22,21 @@ OUTPUT_DIR = os.getenv("OUTPUT_DIR", "output")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/bot.sqlite3")
 QUESTION_BANK = os.getenv("QUESTION_BANK", "data/questions.json")
 
-# Nguồn lấy đề bên ngoài (API mở, đã cài sẵn trong question_sources.py)
-ENABLE_OPEN_SOURCES = os.getenv("ENABLE_OPEN_SOURCES", "true").lower() == "true"
+# Nguồn lấy đề bên ngoài (API mở). Mặc định TẮT vì các nguồn trivia tiếng Anh
+# hay trả 429/lỗi SSL và không bám chương trình lớp 7; nguồn chính là kho đề
+# tự biên soạn theo chương trình (curriculum_bank.py). Bật lại bằng
+# ENABLE_OPEN_SOURCES=true trên Render nếu muốn bổ sung đề mở rộng.
+ENABLE_OPEN_SOURCES = os.getenv("ENABLE_OPEN_SOURCES", "false").lower() == "true"
 FETCH_TIMEOUT = int(os.getenv("FETCH_TIMEOUT", "15"))
 EXTRA_SOURCE_URLS = os.getenv("EXTRA_SOURCE_URLS", "")
 QUIZAPI_KEY = os.getenv("QUIZAPI_KEY", "")
 GENERATE_FALLBACK = os.getenv("GENERATE_FALLBACK", "true").lower() == "true"
+# Đợt kiểm tra: auto (theo ngày) | on_tap | giuaky_hk1 | cuoiky_hk1 | giuaky_hk2 | cuoiky_hk2
+EXAM_MODE = os.getenv("EXAM_MODE", "auto").strip().lower()
+# Google Drive (một thư mục duy nhất): bật bằng GOOGLE_DRIVE_ENABLED=true và
+# điền GOOGLE_DRIVE_FOLDER_ID. Xem google_drive.py để biết cách lấy ID thư mục.
+GOOGLE_DRIVE_ENABLED = os.getenv("GOOGLE_DRIVE_ENABLED", "false").lower() == "true"
+GOOGLE_DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
 
 # Số bộ đề trong mỗi chu kỳ. Tổng phải bằng BATCH_SIZE.
 SUBJECT_PLAN = {
