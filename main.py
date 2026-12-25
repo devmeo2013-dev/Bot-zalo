@@ -14,6 +14,19 @@ from config import INTERVAL_HOURS, SEND_ON_START
 # Giới hạn kích thước payload Webhook để tránh payload quá lớn.
 MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 
+# Bộ đếm chẩn đoán tối thiểu trong bộ nhớ (chỉ đếm số lượt, không chứa
+# secret/token/payload) để người vận hành biết Webhook có tới nơi không.
+_WEBHOOK_DIAG = {
+    "total": 0,
+    "auth_ok": 0,
+    "auth_fail": 0,
+    "saved": 0,
+    "no_chat": 0,
+    "bad_json": 0,
+    "last_event": "",
+    "last_at": "",
+}
+
 
 def _page(title, body):
     return (
@@ -52,7 +65,8 @@ def _extract_chat(payload):
         if candidate is not None and str(candidate).strip():
             chat_id = str(candidate).strip()
             break
-    chat_type = str(chat.get("type") or message.get("chat_type") or payload.get("chat_type") or "")
+    # Tài liệu Zalo Bot Platform: chat.chat_type = PRIVATE/GROUP; hỗ trợ thêm chat.type cũ.
+    chat_type = str(chat.get("chat_type") or chat.get("type") or message.get("chat_type") or payload.get("chat_type") or "")
     title = str(chat.get("title") or chat.get("name") or message.get("title") or payload.get("title") or "")
     text = str(message.get("text") or message.get("caption") or payload.get("text") or "")
     return chat_id, chat_type, title, text
@@ -62,7 +76,7 @@ def _event_label(payload):
     """Nhãn loại sự kiện tối thiểu để ghi log (không dump payload)."""
     if not isinstance(payload, dict):
         return "unknown"
-    for key in ("event", "type", "update_type"):
+    for key in ("event_name", "event", "type", "update_type"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()[:50]
@@ -116,42 +130,54 @@ class Health(BaseHTTPRequestHandler):
             self._send(b"Not Found", code=404)
 
     def _handle_webhook(self):
+        _WEBHOOK_DIAG["total"] += 1
         expected = (config.ZALO_WEBHOOK_SECRET_TOKEN or "").strip()
         provided = (self.headers.get("X-Bot-Api-Secret-Token") or "").strip()
         if not expected or not provided or not hmac.compare_digest(provided, expected):
             # Không tiết lộ giá trị kỳ vọng, không ghi header vào log.
+            _WEBHOOK_DIAG["auth_fail"] += 1
             print("Webhook: xác thực Secret Token thất bại.", flush=True)
             self._send_json({"ok": False}, code=401)
             return
+        _WEBHOOK_DIAG["auth_ok"] += 1
 
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length < 0 or length > MAX_WEBHOOK_BODY_BYTES:
+            _WEBHOOK_DIAG["bad_json"] += 1
             self._send_json({"ok": False}, code=400)
             return
         raw = self.rfile.read(length) if length else b""
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (ValueError, UnicodeDecodeError):
+            _WEBHOOK_DIAG["bad_json"] += 1
             self._send_json({"ok": False}, code=400)
             return
         if not isinstance(payload, dict):
+            _WEBHOOK_DIAG["bad_json"] += 1
             self._send_json({"ok": False}, code=400)
             return
 
         chat_id, chat_type, title, text = _extract_chat(payload)
+        from datetime import datetime, timezone
+
+        _WEBHOOK_DIAG["last_event"] = _event_label(payload)
+        _WEBHOOK_DIAG["last_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if chat_id:
             try:
                 from webhook_store import save_chat
 
                 save_chat(chat_id, chat_type, title, text)
+                _WEBHOOK_DIAG["saved"] += 1
             except Exception:
                 # Lỗi lưu trữ không được làm chết HTTP server; vẫn trả 200
                 # để Zalo không retry vô hạn, nhưng ghi log tối thiểu.
                 print("Webhook: lỗi khi lưu Chat ID vào SQLite.", flush=True)
         else:
+            _WEBHOOK_DIAG["no_chat"] += 1
             print(f"Webhook: nhận sự kiện {_event_label(payload)} không có chat_id.", flush=True)
         self._send_json({"ok": True}, code=200)
 
@@ -182,6 +208,18 @@ class Health(BaseHTTPRequestHandler):
                 + items
             )
         else:
+            diag = (
+                "<div class='box'><b>Chẩn đoán Webhook (chỉ đếm số lượt, không chứa secret):</b><br>"
+                f"Số lượt POST /webhook đã tới server: {_WEBHOOK_DIAG['total']}<br>"
+                f"Xác thực đúng secret: {_WEBHOOK_DIAG['auth_ok']} &nbsp;|&nbsp; "
+                f"Sai/thiếu secret: {_WEBHOOK_DIAG['auth_fail']}<br>"
+                f"Đã lưu Chat ID: {_WEBHOOK_DIAG['saved']} &nbsp;|&nbsp; "
+                f"Sự kiện không có chat_id: {_WEBHOOK_DIAG['no_chat']} &nbsp;|&nbsp; "
+                f"JSON lỗi: {_WEBHOOK_DIAG['bad_json']}<br>"
+                + (f"Sự kiện gần nhất: {html.escape(_WEBHOOK_DIAG['last_event'])} lúc {html.escape(_WEBHOOK_DIAG['last_at'])} (UTC)<br>" if _WEBHOOK_DIAG['last_event'] else "")
+                + "<span class='hint'>Nếu số lượt = 0: Zalo chưa gửi tới /webhook (kiểm tra Webhook URL ở Zalo). "
+                "Nếu sai secret tăng: hai bên chưa khớp. Nếu không có chat_id tăng: xem loại sự kiện gần nhất.</span></div>"
+            )
             body = (
                 "<div class='box'><p>Chưa có Chat ID nào được lưu từ Webhook.</p>"
                 "<p>Hãy kiểm tra theo thứ tự:</p><ol>"
@@ -193,6 +231,7 @@ class Health(BaseHTTPRequestHandler):
                 "<li>Vào nhóm Zalo đã có bot, <b>@mention bot</b> và gửi một tin, "
                 "ví dụ: <code>@Bot gửi đề</code>.</li>"
                 "<li>Quay lại trang này và bấm nút tải lại bên dưới.</li></ol></div>"
+                + diag
             )
         return _page(
             "Lấy chat_id nhóm Zalo",
