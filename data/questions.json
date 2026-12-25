@@ -1,0 +1,71 @@
+[
+  
+  {
+    
+    "subject": "Toán",
+    
+    "difficulty": "Dễ",
+    
+    "title": "Phép tính số hữu tỉ – mẫu minh họa",
+    
+    "question": "Tính: 3/4 + 1/4.",
+    
+    "options": ["1", "1/2", "2", "3/4"],
+    
+    "answer": "A. 1",
+    
+    "explanation": "Hai phân số cùng mẫu số nên cộng tử số.",
+    
+    "solution": "3/4 + 1/4 = 4/4 = 1.",
+    
+    "source": "Câu hỏi mẫu tự biên soạn"
+    
+  },
+  
+  {
+    
+    "subject": "Ngữ văn",
+    
+    "difficulty": "Dễ",
+    
+    "title": "Nhận biết biện pháp tu từ – mẫu minh họa",
+    
+    "question": "Trong câu Mặt trời xuống biển như hòn lửa, biện pháp tu từ nổi bật là gì?",
+    
+    "options": ["Nhân hóa", "So sánh", "Ẩn dụ", "Hoán dụ"],
+    
+    "answer": "B. So sánh",
+    
+    "explanation": "Từ như dùng để đối chiếu hai sự vật.",
+    
+    "solution": "Hình ảnh mặt trời được so sánh với hòn lửa.",
+    
+    "source": "Câu hỏi mẫu tự biên soạn"
+    
+  }
+  
+]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
