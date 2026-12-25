@@ -1,9 +1,18 @@
+import hmac
 import html
+import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse
+
 from apscheduler.schedulers.blocking import BlockingScheduler
-from config import INTERVAL_HOURS, SEND_ON_START, ZALO_BOT_TOKEN
+
+import config
+from config import INTERVAL_HOURS, SEND_ON_START
+
+# Giới hạn kích thước payload Webhook để tránh payload quá lớn.
+MAX_WEBHOOK_BODY_BYTES = 256 * 1024
 
 
 def _page(title, body):
@@ -14,9 +23,52 @@ def _page(title, body):
         "<style>body{font-family:system-ui,Arial;max-width:760px;margin:32px auto;padding:0 16px;line-height:1.6}"
         "code{background:#eef2f7;padding:2px 6px;border-radius:4px;word-break:break-all}"
         ".box{border:1px solid #d0d7de;border-radius:8px;padding:16px;margin:16px 0}"
-        "button{padding:10px 18px;font-size:16px;cursor:pointer}</style></head>"
+        "button{padding:10px 18px;font-size:16px;cursor:pointer}"
+        ".hint{color:#555}</style></head>"
         f"<body><h2>{html.escape(title)}</h2>{body}</body></html>"
     ).encode("utf-8")
+
+
+def _extract_chat(payload):
+    """Trích xuất (chat_id, chat_type, title, text) từ payload Webhook.
+
+    Hỗ trợ các biến thể thường gặp: message.chat.id / message.chat_id /
+    chat.id / chat_id ở gốc. Trả chat_id dạng chuỗi, rỗng nếu không có.
+    """
+    if not isinstance(payload, dict):
+        return "", "", "", ""
+    message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+    chat = {}
+    for container in (message.get("chat"), payload.get("chat")):
+        if isinstance(container, dict) and container:
+            chat = container
+            break
+    chat_id = ""
+    for candidate in (
+        chat.get("id"),
+        message.get("chat_id"),
+        payload.get("chat_id"),
+    ):
+        if candidate is not None and str(candidate).strip():
+            chat_id = str(candidate).strip()
+            break
+    chat_type = str(chat.get("type") or message.get("chat_type") or payload.get("chat_type") or "")
+    title = str(chat.get("title") or chat.get("name") or message.get("title") or payload.get("title") or "")
+    text = str(message.get("text") or message.get("caption") or payload.get("text") or "")
+    return chat_id, chat_type, title, text
+
+
+def _event_label(payload):
+    """Nhãn loại sự kiện tối thiểu để ghi log (không dump payload)."""
+    if not isinstance(payload, dict):
+        return "unknown"
+    for key in ("event", "type", "update_type"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:50]
+    if isinstance(payload.get("message"), dict):
+        return "message"
+    return "unknown"
 
 
 class Health(BaseHTTPRequestHandler):
@@ -27,54 +79,129 @@ class Health(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, obj, code=200):
+        self._send(json.dumps(obj).encode("utf-8"), "application/json", code)
+
     def do_GET(self):
-        if self.path.startswith("/get-group-id"):
+        path = urlparse(self.path).path
+        if path == "/get-group-id":
             self._send(self._group_id_page(), "text/html; charset=utf-8")
+            return
+        if path == "/webhook":
+            self._send(b"Method Not Allowed", code=405)
             return
         self._send(b"Zalo Study Bot is running")
 
-    def _group_id_page(self):
-        token = ZALO_BOT_TOKEN
-        if not token:
-            return _page(
-                "Lấy chat_id nhóm Zalo",
-                "<div class='box'><p>Bot chưa có <code>ZALO_BOT_TOKEN</code> trên Render.</p>"
-                "<p>Hãy vào Render &gt; Bot-zalo &gt; Environment, điền token bot (dạng <code>số:chuỗi</code>) "
-                "rồi lưu lại, chờ deploy xong rồi mở lại trang này.</p></div>",
-            )
-        chats_html = ""
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path != "/webhook":
+            self._send(b"Not Found", code=404)
+            return
+        self._handle_webhook()
+
+    # Các phương thức khác trên /webhook trả 405, tránh hiểu nhầm là 404.
+    def do_PUT(self):
+        self._reject_method()
+
+    def do_PATCH(self):
+        self._reject_method()
+
+    def do_DELETE(self):
+        self._reject_method()
+
+    def _reject_method(self):
+        if urlparse(self.path).path == "/webhook":
+            self._send(b"Method Not Allowed", code=405)
+        else:
+            self._send(b"Not Found", code=404)
+
+    def _handle_webhook(self):
+        expected = (config.ZALO_WEBHOOK_SECRET_TOKEN or "").strip()
+        provided = (self.headers.get("X-Bot-Api-Secret-Token") or "").strip()
+        if not expected or not provided or not hmac.compare_digest(provided, expected):
+            # Không tiết lộ giá trị kỳ vọng, không ghi header vào log.
+            print("Webhook: xác thực Secret Token thất bại.", flush=True)
+            self._send_json({"ok": False}, code=401)
+            return
+
         try:
-            from zalo_api import find_group_chats
-            chats = find_group_chats(token)
-            if chats:
-                items = "".join(
-                    f"<div class='box'><b>Chat ID:</b> <code>{html.escape(c['chat_id'])}</code><br>"
-                    f"Loại: {html.escape(c.get('type') or '(không rõ)')}"
-                    + (f"<br>Tên nhóm: {html.escape(c['title'])}" if c.get("title") else "")
-                    + (f"<br>Tin gần nhất: {html.escape(c['text'])}" if c.get("text") else "")
-                    + "</div>"
-                    for c in chats
-                )
-                chats_html = (
-                    "<p>Tìm thấy các cuộc trò chuyện sau. Copy <b>Chat ID</b> của nhóm bạn vào biến "
-                    "<code>ZALO_GROUP_CHAT_ID</code> trên Render rồi bấm Save.</p>" + items
-                )
-            else:
-                chats_html = (
-                    "<div class='box'><p>Chưa thấy tin nhắn nào của bot.</p>"
-                    "<p>1) Mở nhóm Zalo có bot. &nbsp; 2) <b>@mention bot</b> và gửi một câu, ví dụ: "
-                    "<code>@Bot gửi đề</code>. &nbsp; 3) Quay lại trang này và bấm nút tải lại bên dưới.</p></div>"
-                )
-        except Exception as exc:
-            chats_html = (
-                f"<div class='box'><p>Lỗi khi gọi Zalo Bot API: {html.escape(str(exc))}</p>"
-                "<p>Kiểm tra lại token bot có đúng dạng <code>số:chuỗi</code> không.</p></div>"
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length < 0 or length > MAX_WEBHOOK_BODY_BYTES:
+            self._send_json({"ok": False}, code=400)
+            return
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            self._send_json({"ok": False}, code=400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"ok": False}, code=400)
+            return
+
+        chat_id, chat_type, title, text = _extract_chat(payload)
+        if chat_id:
+            try:
+                from webhook_store import save_chat
+
+                save_chat(chat_id, chat_type, title, text)
+            except Exception:
+                # Lỗi lưu trữ không được làm chết HTTP server; vẫn trả 200
+                # để Zalo không retry vô hạn, nhưng ghi log tối thiểu.
+                print("Webhook: lỗi khi lưu Chat ID vào SQLite.", flush=True)
+        else:
+            print(f"Webhook: nhận sự kiện {_event_label(payload)} không có chat_id.", flush=True)
+        self._send_json({"ok": True}, code=200)
+
+    def _group_id_page(self):
+        # Chỉ đọc Chat ID đã được Webhook lưu trong SQLite.
+        # Tuyệt đối không gọi getUpdates ở trang này.
+        try:
+            from webhook_store import list_chats
+
+            chats = list_chats()
+        except Exception:
+            chats = []
+
+        if chats:
+            items = "".join(
+                "<div class='box'>"
+                f"<b>Chat ID:</b> <code>{html.escape(str(c.get('chat_id') or ''))}</code><br>"
+                f"Loại: {html.escape(str(c.get('chat_type') or 'unknown'))}"
+                + (f"<br>Tên nhóm: {html.escape(str(c.get('title') or ''))}" if c.get("title") else "")
+                + (f"<br>Tin gần nhất: {html.escape(str(c.get('last_message_text') or ''))}" if c.get("last_message_text") else "")
+                + (f"<br>Nhận lúc (UTC): {html.escape(str(c.get('updated_at') or c.get('received_at') or ''))}" if (c.get("updated_at") or c.get("received_at")) else "")
+                + "</div>"
+                for c in chats
+            )
+            body = (
+                "<p>Các Chat ID dưới đây được Webhook nhận và lưu tự động. Copy <b>Chat ID</b> "
+                "của nhóm bạn vào biến <code>ZALO_GROUP_CHAT_ID</code> trên Render rồi bấm Save.</p>"
+                + items
+            )
+        else:
+            body = (
+                "<div class='box'><p>Chưa có Chat ID nào được lưu từ Webhook.</p>"
+                "<p>Hãy kiểm tra theo thứ tự:</p><ol>"
+                "<li>Trong Zalo Bot Creator/Manager, Webhook URL phải là "
+                "<code>https://bot-zalo-xlh4.onrender.com/webhook</code> "
+                "(giữ nguyên Webhook đang hoạt động, đừng xóa).</li>"
+                "<li>Secret Token ở Zalo phải khớp hệt với biến "
+                "<code>ZALO_WEBHOOK_SECRET_TOKEN</code> trên Render.</li>"
+                "<li>Vào nhóm Zalo đã có bot, <b>@mention bot</b> và gửi một tin, "
+                "ví dụ: <code>@Bot gửi đề</code>.</li>"
+                "<li>Quay lại trang này và bấm nút tải lại bên dưới.</li></ol></div>"
             )
         return _page(
             "Lấy chat_id nhóm Zalo",
-            chats_html
-            + "<form method='get'><button type='submit'>Tải lại / Quét lại nhóm</button></form>"
-            + "<p>Link mời vào nhóm chỉ dùng để thêm bot vào nhóm; bot gửi tin vào nhóm bằng Chat ID ở trên.</p>",
+            body
+            + "<form method='get' action='/get-group-id'><button type='submit'>Tải lại / Quét lại nhóm</button></form>"
+            + "<p class='hint'>Nút trên chỉ tải lại trang và đọc dữ liệu Webhook đã lưu; "
+            "không gọi getUpdates và không đụng tới Webhook.</p>"
+            + "<p class='hint'>Link mời vào nhóm chỉ dùng để thêm bot vào nhóm; "
+            "bot gửi PDF vào nhóm bằng Chat ID ở trên.</p>",
         )
 
     def log_message(self, *a):
@@ -84,6 +211,12 @@ class Health(BaseHTTPRequestHandler):
 def start_health_server():
     port = int(os.getenv("PORT", "0") or 0)
     if port:
+        try:
+            from webhook_store import init_store
+
+            init_store()
+        except Exception:
+            print("Không khởi tạo được bảng lưu Chat ID Webhook.", flush=True)
         HTTPServer(("0.0.0.0", port), Health).serve_forever()
 
 
