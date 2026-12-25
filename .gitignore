@@ -3,4 +3,6 @@ __pycache__/
 *.pyc
 output/
 data/bot.sqlite3
+data/test.sqlite3
+data/fetched_questions.json
 .env

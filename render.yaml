@@ -1,68 +1,33 @@
 services:
-
   - type: web
-    
     name: zalo-study-bot
-    
     runtime: python
-    
     plan: free
-    
     buildCommand: pip install -r requirements.txt
-    
     startCommand: python main.py
-    
     healthCheckPath: /
-    
     envVars:
-    
       - key: PYTHON_VERSION
-        
         value: 3.12.3
-        
       - key: ZALO_ACCESS_TOKEN
-        
         sync: false
-        
       - key: ZALO_USER_ID
-        
         sync: false
-        
       - key: INTERVAL_HOURS
-        
         value: "2"
-        
       - key: BATCH_SIZE
-        
         value: "40"
-        
       - key: SEND_ON_START
-        
         value: "false"
-        
       - key: FONT_PATH
-        
         value: DejaVuSans.ttf
-        
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+      - key: ENABLE_OPEN_SOURCES
+        value: "true"
+      - key: GENERATE_FALLBACK
+        value: "true"
+      - key: FETCH_TIMEOUT
+        value: "15"
+      - key: EXTRA_SOURCE_URLS
+        sync: false
+      - key: QUIZAPI_KEY
+        sync: false
