@@ -2,10 +2,10 @@ from datetime import datetime
 from pathlib import Path
 from question_engine import load_bank, build_batch
 from pdf_generator import create_pdf
-from zalo_api import ZaloOA
+from zalo_api import ZaloBot
 from database import Database
 from config import (
-    ZALO_ACCESS_TOKEN, ZALO_USER_ID, SUBJECT_PLAN, DIFFICULTIES,
+    ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID, SUBJECT_PLAN, DIFFICULTIES,
     BATCH_SIZE, OUTPUT_DIR, DATABASE_PATH, QUESTION_BANK, FONT_PATH,
     ENABLE_OPEN_SOURCES, GENERATE_FALLBACK
 )
@@ -70,15 +70,14 @@ def run_cycle():
         batch = build_batch(bank, db, SUBJECT_PLAN, DIFFICULTIES, BATCH_SIZE)
         pdf_path = create_pdf(batch, OUTPUT_DIR, FONT_PATH)
 
-        # Zalo OA upload file giới hạn 5 MB theo tài liệu hiện hành.
+        # Zalo Bot Platform sendFile: tối đa 50MB khi upload trực tiếp (PDF thực tế < 1MB).
         size_mb = Path(pdf_path).stat().st_size / (1024 * 1024)
-        if size_mb > 5:
-            raise RuntimeError(f"PDF {size_mb:.2f} MB vượt giới hạn upload 5 MB của OA.")
+        if size_mb > 50:
+            raise RuntimeError(f"PDF {size_mb:.2f} MB vượt giới hạn 50MB của Zalo Bot sendFile.")
 
-        zalo = ZaloOA(ZALO_ACCESS_TOKEN, ZALO_USER_ID)
-        file_token = zalo.upload_pdf(pdf_path)
+        zalo = ZaloBot(ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID)
         result = zalo.send_file(
-            file_token,
+            pdf_path,
             "📚 ZALO STUDY BOT | 40 BỘ ĐỀ LỚP 7\n"
             "Toán • Văn • Anh • KHTN • Sử & Địa • Tin học • Công nghệ • GDCD\n"
             "Có 4 mức độ: Dễ, Khá, Khó, Siêu khó.\n"

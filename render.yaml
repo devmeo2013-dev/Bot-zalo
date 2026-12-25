@@ -9,9 +9,9 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.3
-      - key: ZALO_ACCESS_TOKEN
+      - key: ZALO_BOT_TOKEN
         sync: false
-      - key: ZALO_USER_ID
+      - key: ZALO_GROUP_CHAT_ID
         sync: false
       - key: INTERVAL_HOURS
         value: "2"

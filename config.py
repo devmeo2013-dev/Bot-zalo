@@ -3,7 +3,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-ZALO_ACCESS_TOKEN = os.getenv("ZALO_ACCESS_TOKEN", "").strip()
+# Zalo Bot Platform (bot tạo từ tiện ích Zalo Bot Creator/Manager, KHÔNG phải Zalo OA)
+# ZALO_BOT_TOKEN dạng "<số>:<chuỗi bí mật>"; ZALO_GROUP_CHAT_ID là chat_id của nhóm.
+ZALO_BOT_TOKEN = os.getenv("ZALO_BOT_TOKEN", "").strip()
+ZALO_GROUP_CHAT_ID = os.getenv("ZALO_GROUP_CHAT_ID", "").strip()
+# Tên cũ (để tương thích ngược nếu còn .env cũ): coi ZALO_ACCESS_TOKEN là bot token.
+ZALO_ACCESS_TOKEN = ZALO_BOT_TOKEN or os.getenv("ZALO_ACCESS_TOKEN", "").strip()
 ZALO_USER_ID = os.getenv("ZALO_USER_ID", "").strip()
 INTERVAL_HOURS = int(os.getenv("INTERVAL_HOURS", "2"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "40"))

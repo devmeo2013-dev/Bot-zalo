@@ -6,8 +6,15 @@
 - Phân bổ cấp độ Dễ / Khá / Khó / Siêu khó.
 - Chống trùng bằng SHA-256 và SQLite.
 - Tạo một PDF tổng hợp 40 bộ đề, có mục lục, đáp án và lời giải.
-- Upload PDF thật lên Zalo OA và gửi tệp đính kèm qua OA OpenAPI.
+- Gửi PDF vào NHÓM Zalo bằng Zalo Bot Platform API (`sendFile`, token bot + chat_id nhóm).
 - Ghi lịch sử thành công/thất bại.
+
+## Bot nhóm Zalo Bot Creator (không phải Zalo OA)
+Bot được tạo từ tiện ích **Zalo Bot Creator/Manager**: tìm OA "Zalo Bot Manager" trong Zalo → menu chat → "Tạo bot" → đặt tên bắt đầu bằng chữ "Bot" → Zalo gửi **Bot Token** dạng `<số>:<chuỗi bí mật>`.
+- Link mời vào nhóm chỉ dùng để thêm bot vào nhóm. Bot gửi tin vào nhóm bằng **chat_id của nhóm**, không dùng link mời.
+- Lấy chat_id nhóm: điền `ZALO_BOT_TOKEN` trên Render trước, mở `https://bot-zalo-xlh4.onrender.com/get-group-id`, @mention bot trong nhóm một câu (ví dụ `@Bot gửi đề`), tải lại trang để thấy Chat ID, rồi điền vào `ZALO_GROUP_CHAT_ID` và Save.
+- Biến môi trường cần: `ZALO_BOT_TOKEN`, `ZALO_GROUP_CHAT_ID`. Đừng gửi token qua chat/GitHub; coi token như mật khẩu.
+- Tài liệu API: https://bot.zaloplatforms.com/en/docs/apis/sendFile/ (gửi file PDF vào nhóm, tối đa 50MB).
 
 ## Tự động lấy đề từ nhiều nguồn (đã cài sẵn)
 Mỗi chu kỳ, bot tự gom đề theo thứ tự:
@@ -19,10 +26,10 @@ Chỉ dùng API công khai được phép truy cập; mỗi câu đều ghi `sou
 Biến cấu hình: `ENABLE_OPEN_SOURCES=true/false`, `GENERATE_FALLBACK=true/false`, `FETCH_TIMEOUT=15`, `EXTRA_SOURCE_URLS=`, `QUIZAPI_KEY=`.
 
 ## Quan trọng trước khi chạy
-1. Đây là bản khung chạy bằng Zalo Official Account OpenAPI, không phải token tài khoản Zalo cá nhân.
-2. Tạo OA/app, cấp quyền API nhắn tin và tải tệp; lấy access token theo hướng dẫn chính thức của Zalo.
-3. Người nhận phải là người dùng mà OA được phép tương tác; tuân thủ điều kiện/quota gửi tin của Zalo.
-4. Tạo `.env` từ `.env.example`, điền token và user ID được phép nhận.
+1. Đây là bot Zalo Bot Creator (Zalo Bot Platform), không phải Zalo OA và không phải token tài khoản cá nhân.
+2. Tạo bot trong Zalo Bot Manager, lấy Bot Token dạng `<số>:<chuỗi>`, thêm bot vào nhóm bằng link mời.
+3. Điền `ZALO_BOT_TOKEN` trên Render, mở trang `/get-group-id` để lấy chat_id nhóm, rồi điền `ZALO_GROUP_CHAT_ID`.
+4. Tạo `.env` từ `.env.example` khi chạy local, điền hai biến trên.
 5. Cài font DejaVu Sans trên Linux nếu chưa có: `sudo apt-get install fonts-dejavu-core`.
 6. Cài thư viện: `pip install -r requirements.txt`.
 7. Điền ngân hàng đề vào `data/questions.json` theo schema bên dưới.
@@ -55,8 +62,6 @@ Tên môn và cấp độ phải khớp cấu hình trong `config.py`.
 - Ngân hàng mẫu chỉ có 2 câu minh họa; bot tự bổ sung từ các nguồn API mở và bộ sinh đề lớp 7 nên vẫn gửi đủ 40 bộ, đồng thời chống trùng bằng SHA-256 + SQLite.
 
 ## Lưu ý giới hạn Zalo
-- Tài liệu OA hiện nêu upload file PDF/DOC/DOCX/CSV tối đa 5 MB và quota upload 5.000 request/tháng.
-- File đã upload và gửi có thời hạn lưu trên máy chủ Zalo tối đa 7 ngày.
+- Zalo Bot Platform `sendFile`: PDF tối đa 50MB khi upload trực tiếp; mỗi lần gửi tính vào quota tin nhắn tháng của bot.
 - Mỗi chu kỳ gộp 40 bộ vào một PDF để tiết kiệm quota.
-- Kiểm tra quota, chính sách loại tin và quyền OA trước khi vận hành thật.
-- Token có thể hết hạn/thu hồi: cần quy trình cấp mới hoặc refresh theo tài liệu Zalo; không đưa token lên GitHub.
+- Token bot coi như mật khẩu: không đưa lên GitHub/chat công khai; khi lộ hãy tạo lại bot/token mới trong Zalo Bot Manager.
