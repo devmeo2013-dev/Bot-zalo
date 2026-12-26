@@ -37,7 +37,7 @@ SUBJECT_FOLDERS = {
     "Lịch sử và Địa lý": "Đề lịch sử và địa lý",
     "Tin học": "Đề tin học",
     "Công nghệ": "Đề công nghệ",
-    "GDCD": "GDCD",
+    "GDCD": "Đề GDCD",
 }
 
 EXAM_FOLDERS = {
