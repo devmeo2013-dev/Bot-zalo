@@ -1,29 +1,51 @@
-"""Tích hợp Google Drive: tải tệp lên MỘT thư mục duy nhất và lấy link công khai.
+"""Google Drive: lưu đề theo cây thư mục Môn -> Học kỳ -> Loại đề.
 
-Cách bật (chỉ cần làm MỘT lần):
-1. Vào https://drive.google.com -> tạo thư mục "Zalo Study Bot - Lop 7".
-2. Nhấn chuột phải thư mục -> Chia sẻ -> "Bất kỳ ai có đường dẫn" -> "Người xem".
-3. Sao chép ID thư mục từ URL (phần sau /folders/) và điền vào biến môi trường
-   GOOGLE_DRIVE_FOLDER_ID trên Render. KHÔNG gửi ID này qua chat công khai
-   nếu bạn không muốn người lạ xem; mặc định để chế độ công khai theo link
-   thì mới lấy được link xem trực tiếp cho nhóm.
+Cấu trúc trên Drive của bạn (bot tự tạo nếu chưa có):
+  Zalo Study Bot - Lop 7/            <- GOOGLE_DRIVE_FOLDER_ID (thư mục gốc của bạn)
+    Toan/  Ngu van/  Tieng Anh/  Khoa hoc tu nhien/
+    Lich su va Dia ly/  Tin hoc/  Cong nghe/  GDCD/
+      HK1_On tap | HK1_Giua ky | HK1_Cuoi ky | HK2_On tap | HK2_Giua ky | HK2_Cuoi ky
 
-Phương án không cần thư viện Google: dùng "rclone" đã cấu hình sẵn, hoặc
-thư viện google-api-python-client với Service Account. Module này tự chọn:
-- Nếu có biến GOOGLE_SERVICE_ACCOUNT_JSON (nội dung JSON) -> dùng API chính thức.
-- Nếu không có, thử dùng lệnh `rclone copy` nếu máy đã cấu hình remote `gdrive:`.
-- Nếu cả hai đều không có -> trả về None, bot vẫn gửi ZIP trực tiếp vào nhóm
-  (không phụ thuộc Drive).
+Tên thư mục không dấu để tránh lỗi mã hoá URL khi chia sẻ link.
 
-Biến môi trường:
-- GOOGLE_DRIVE_FOLDER_ID: ID thư mục đích (bắt buộc để bật Drive).
-- GOOGLE_DRIVE_ENABLED: "true" để bật tải lên Drive (mặc định false).
-- GOOGLE_SERVICE_ACCOUNT_JSON: nội dung JSON service account (tuỳ chọn).
+Cách bật (làm MỘT lần):
+1. Tạo thư mục gốc "Zalo Study Bot - Lop 7" trên Drive của bạn.
+2. Chuột phải thư mục gốc -> Chia sẻ -> "Bất kỳ ai có đường dẫn" -> Người xem.
+3. Copy ID thư mục (phần sau /folders/ trong URL) -> GOOGLE_DRIVE_FOLDER_ID.
+4. Tạo Service Account (Google Cloud Console -> IAM -> Service Accounts),
+   bật Drive API, tạo key JSON, rồi chia sẻ THƯ MỤC GỐC cho email của
+   Service Account với quyền Người chỉnh sửa. Dán toàn bộ nội dung JSON
+   vào GOOGLE_SERVICE_ACCOUNT_JSON trên Render (không gửi qua chat/GitHub).
+5. Đặt GOOGLE_DRIVE_ENABLED=true. Bot sẽ tự tạo thư mục con và tải ZIP lên.
+
+Thiếu Service Account/rclone -> upload_file trả None và scheduler sẽ báo
+lỗi lên nhóm (không gửi file trực tiếp nữa, đúng yêu cầu Drive-only).
 """
 import json
 import os
 import shutil
 import subprocess
+import unicodedata
+
+SUBJECT_FOLDERS = {
+    "Toán": "Toan",
+    "Ngữ văn": "Ngu van",
+    "Tiếng Anh": "Tieng Anh",
+    "Khoa học tự nhiên": "Khoa hoc tu nhien",
+    "Lịch sử và Địa lý": "Lich su va Dia ly",
+    "Tin học": "Tin hoc",
+    "Công nghệ": "Cong nghe",
+    "GDCD": "GDCD",
+}
+
+EXAM_FOLDERS = {
+    ("HK1", "on_tap"): "HK1_On tap",
+    ("HK1", "giuaky"): "HK1_Giua ky",
+    ("HK1", "cuoiky"): "HK1_Cuoi ky",
+    ("HK2", "on_tap"): "HK2_On tap",
+    ("HK2", "giuaky"): "HK2_Giua ky",
+    ("HK2", "cuoiky"): "HK2_Cuoi ky",
+}
 
 
 def _folder_id():
@@ -38,80 +60,122 @@ def _public_link(file_id):
     return f"https://drive.google.com/file/d/{file_id}/view?usp=sharing"
 
 
-def _folder_link():
-    return f"https://drive.google.com/drive/folders/{_folder_id()}?usp=sharing"
+def _folder_link(folder_id):
+    fid = folder_id or _folder_id()
+    return f"https://drive.google.com/drive/folders/{fid}?usp=sharing" if fid else ""
 
 
-def upload_via_service_account(local_path):
-    """Tải lên bằng google-api-python-client nếu có thư viện + credentials."""
-    try:
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-        from googleapiclient.http import MediaFileUpload
-    except ImportError:
-        return None
+def root_folder_link():
+    return _folder_link(_folder_id())
+
+
+def subject_folder(subject):
+    return SUBJECT_FOLDERS.get(subject, _ascii(subject))
+
+
+def exam_folder(semester, exam_type):
+    return EXAM_FOLDERS.get((semester, exam_type), f"{semester}_On tap")
+
+
+def _ascii(text):
+    text = unicodedata.normalize("NFKD", str(text or ""))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.replace("đ", "d").replace("Đ", "D").strip() or "Mon"
+
+
+# ---------------------------------------------------------------------------
+# Service Account (API chính thức)
+# ---------------------------------------------------------------------------
+def _service():
     raw = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw:
         return None
     try:
-        info = json.loads(raw)
-        creds = service_account.Credentials.from_service_account_info(
-            info, scopes=["https://www.googleapis.com/auth/drive.file"])
-        service = build("drive", "v3", credentials=creds, cache_discovery=False)
-        media = MediaFileUpload(local_path, resumable=True)
-        meta = {"name": os.path.basename(local_path), "parents": [_folder_id()]}
-        created = service.files().create(body=meta, media_body=media, fields="id").execute()
-        fid = created.get("id")
-        # đặt quyền bất kỳ ai có link đều xem được
-        try:
-            service.permissions().create(
-                fileId=fid, body={"type": "anyone", "role": "reader"}, fields="id").execute()
-        except Exception:
-            pass
-        return _public_link(fid) if fid else None
-    except Exception as exc:
-        print(f"[drive] Lỗi tải lên bằng Service Account: {exc}", flush=True)
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+    except ImportError:
+        print("[drive] Thiếu thư viện google-api-python-client (requirements chưa cài?).", flush=True)
         return None
+    info = json.loads(raw)
+    creds = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/drive"])
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
-def upload_via_rclone(local_path):
-    """Tải lên bằng rclone (remote mặc định `gdrive:`) nếu máy đã cấu hình."""
+def _find_or_create_folder(service, name, parent_id):
+    q = (f"name = '{name}' and '{parent_id}' in parents and "
+         "mimeType = 'application/vnd.google-apps.folder' and trashed = false")
+    res = service.files().list(q=q, fields="files(id,name)", spaces="drive",
+                               supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
+    files = res.get("files", [])
+    if files:
+        return files[0]["id"]
+    created = service.files().create(
+        body={"name": name, "mimeType": "application/vnd.google-apps.folder",
+              "parents": [parent_id]},
+        fields="id").execute()
+    return created.get("id")
+
+
+def _ensure_path(service, subject, semester, exam_type):
+    root = _folder_id()
+    subj_id = _find_or_create_folder(service, subject_folder(subject), root)
+    exam_id = _find_or_create_folder(service, exam_folder(semester, exam_type), subj_id)
+    return exam_id
+
+
+def upload_via_service_account(local_path, subject, semester, exam_type):
+    service = _service()
+    if service is None:
+        return None
+    from googleapiclient.http import MediaFileUpload
+    parent = _ensure_path(service, subject, semester, exam_type)
+    media = MediaFileUpload(local_path, resumable=True)
+    meta = {"name": os.path.basename(local_path), "parents": [parent]}
+    created = service.files().create(body=meta, media_body=media, fields="id").execute()
+    fid = created.get("id")
+    try:
+        service.permissions().create(
+            fileId=fid, body={"type": "anyone", "role": "reader"}, fields="id").execute()
+    except Exception:
+        pass
+    return _public_link(fid) if fid else None
+
+
+# ---------------------------------------------------------------------------
+# rclone (dự phòng khi máy đã cấu hình remote)
+# ---------------------------------------------------------------------------
+def upload_via_rclone(local_path, subject, semester, exam_type):
     if not shutil.which("rclone"):
         return None
     remote = os.getenv("RCLONE_REMOTE", "gdrive").strip() or "gdrive"
     folder = _folder_id()
-    dest_dir = os.path.dirname(local_path) or "."
+    rel = f"{subject_folder(subject)}/{exam_folder(semester, exam_type)}"
     try:
-        subprocess.run(
-            ["rclone", "copy", local_path, f"{remote}:ZaloStudyBot/{folder}"],
-            check=True, timeout=300, capture_output=True, text=True)
-        # lấy link chia sẻ nếu rclone hỗ trợ
+        subprocess.run(["rclone", "copy", local_path, f"{remote}:{folder}/{rel}"],
+                       check=True, timeout=300, capture_output=True, text=True)
         out = subprocess.run(
-            ["rclone", "link", f"{remote}:ZaloStudyBot/{folder}/{os.path.basename(local_path)}"],
+            ["rclone", "link", f"{remote}:{folder}/{rel}/{os.path.basename(local_path)}"],
             capture_output=True, text=True, timeout=60)
         link = (out.stdout or "").strip()
-        return link or _folder_link()
+        return link or _folder_link(folder)
     except Exception as exc:
         print(f"[drive] Lỗi tải lên bằng rclone: {exc}", flush=True)
         return None
 
 
-def upload_file(local_path):
-    """Tải một tệp lên Drive. Trả link công khai hoặc None nếu Drive chưa bật."""
+def upload_file(local_path, subject, semester, exam_type):
+    """Tải ZIP vào đúng thư mục Môn/Học kỳ. Trả link công khai hoặc None."""
     if not drive_enabled():
+        print("[drive] Google Drive chưa bật (GOOGLE_DRIVE_ENABLED/FOLDER_ID).", flush=True)
         return None
-    link = upload_via_service_account(local_path)
+    link = upload_via_service_account(local_path, subject, semester, exam_type)
     if link:
-        print(f"[drive] Đã tải lên (Service Account): {local_path}", flush=True)
+        print(f"[drive] Đã tải {os.path.basename(local_path)} -> {subject}/{semester}/{exam_type}", flush=True)
         return link
-    link = upload_via_rclone(local_path)
+    link = upload_via_rclone(local_path, subject, semester, exam_type)
     if link:
-        print(f"[drive] Đã tải lên (rclone): {local_path}", flush=True)
+        print(f"[drive] Đã tải (rclone) {os.path.basename(local_path)}", flush=True)
         return link
-    print("[drive] Drive đã bật nhưng chưa cấu hình Service Account/rclone; "
-          "bot vẫn gửi tệp trực tiếp vào nhóm.", flush=True)
+    print("[drive] Chưa cấu hình Service Account/rclone nên không tải lên được.", flush=True)
     return None
-
-
-def folder_link():
-    return _folder_link() if _folder_id() else ""

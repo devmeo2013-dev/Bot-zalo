@@ -66,6 +66,14 @@ class ZaloBot:
         r.raise_for_status()
         return self._check(r.json())
 
+    def send_alert(self, text):
+        """Báo lỗi lên nhóm. Zalo Bot Platform không có API nhắc @all thật
+        (chỉ hỗ trợ @mention người dùng bằng cách chọn tên trong app), nên
+        tin bắt đầu bằng '@all' dạng chữ nổi bật để mọi người chú ý; thành
+        viên vẫn có thể nhắc bot bằng @ tên bot như bình thường."""
+        body = ("@all ⚠️ ZALO STUDY BOT BÁO LỖI\n" + text)[:2000]
+        return self.send_text(body)
+
     def send_file(self, file_path, caption=""):
         """Gửi tệp (PDF/ZIP) vào nhóm bằng multipart/form-data tới sendFile."""
         file_name = os.path.basename(file_path)

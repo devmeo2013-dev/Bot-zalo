@@ -24,7 +24,7 @@ services:
       - key: FONT_PATH
         value: DejaVuSans.ttf
       - key: ENABLE_OPEN_SOURCES
-        value: "false"
+        value: "true"
       - key: GENERATE_FALLBACK
         value: "true"
       - key: FETCH_TIMEOUT
@@ -36,7 +36,7 @@ services:
       - key: EXAM_MODE
         value: "auto"
       - key: GOOGLE_DRIVE_ENABLED
-        value: "false"
+        value: "true"
       - key: GOOGLE_DRIVE_FOLDER_ID
         sync: false
       - key: GOOGLE_SERVICE_ACCOUNT_JSON

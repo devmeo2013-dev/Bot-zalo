@@ -1,18 +1,22 @@
-"""Thu thập câu hỏi bổ sung từ API mở (tuỳ chọn, mặc định TẮT).
+"""Lấy đề TỪ MẠNG — nguồn chính theo yêu cầu mới (Drive-only).
 
-Lý do mặc định tắt: các nguồn trivia tiếng Anh (OpenTDB/The Trivia API)
-thường trả 429 Too Many Requests và JService lỗi SSL trên Render, đồng thời
-chất lượng không bám chương trình lớp 7 Việt Nam. Nguồn chính của bot là
-kho đề tự biên soạn theo chương trình (curriculum_bank.py).
+Nguyên tắc:
+- Chỉ dùng API công khai được phép truy cập (Open Trivia DB, The Trivia API,
+  QuizAPI khi có key, và URL JSON tự thêm qua EXTRA_SOURCE_URLS). Không
+  scrape trang cần đăng nhập/CAPTCHA, không vượt rào chặn bot.
+- Chống 429: mỗi nguồn tối đa 1 request/chu kỳ với amount nhỏ, có nghỉ
+  giữa các request. Lỗi từng nguồn bị bỏ qua yên lặng (đã ghi log).
+- Mỗi câu được phân loại theo môn gần nhất + học kỳ/loại đề của chu kỳ
+  hiện tại để đóng ZIP đúng thư mục Drive.
+- Kết quả được scheduler lưu vào kho dự phòng (reserve_pool.py) để dùng
+  khi chu kỳ sau lỗi.
 
-Khi bật ENABLE_OPEN_SOURCES=true, module vẫn tôn trọng máy chủ nguồn:
-- OpenTDB: tối đa 1 request tổng hợp (amount=10), KHÔNG gọi theo category
-  liên tục (đây là nguyên nhân 429 trong log cũ).
-- The Trivia API: 1 request duy nhất, limit nhỏ.
-- JService: đã BỎ vì lỗi SSL lặp lại.
-- QuizAPI: chỉ gọi khi có QUIZAPI_KEY.
-- EXTRA_SOURCE_URLS: URL JSON tự thêm (định dạng giống data/questions.json).
-Mọi lỗi nguồn đều bị bỏ qua yên lặng, không làm hỏng chu kỳ gửi.
+Biến môi trường:
+- ENABLE_OPEN_SOURCES=true  : bật lấy đề từ mạng (mặc định true ở bản này).
+- FETCH_TIMEOUT=15
+- EXTRA_SOURCE_URLS=link1,link2 : thêm nguồn JSON riêng (định dạng giống
+  data/questions.json) — cách thêm đề thật từ mạng không cần sửa code.
+- QUIZAPI_KEY= : khoá QuizAPI (tuỳ chọn).
 """
 import html
 import json
@@ -22,10 +26,10 @@ import time
 
 import requests
 
-ENABLE_OPEN_SOURCES = os.getenv("ENABLE_OPEN_SOURCES", "false").lower() == "true"
+ENABLE_OPEN_SOURCES = os.getenv("ENABLE_OPEN_SOURCES", "true").lower() == "true"
 FETCH_TIMEOUT = int(os.getenv("FETCH_TIMEOUT", "15"))
 EXTRA_SOURCE_URLS = [u.strip() for u in os.getenv("EXTRA_SOURCE_URLS", "").split(",") if u.strip()]
-USER_AGENT = "ZaloStudyBot/3.0 (+https://github.com/devmeo2013-dev/Bot-zalo)"
+USER_AGENT = "ZaloStudyBot/4.0 (+https://github.com/devmeo2013-dev/Bot-zalo)"
 HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 
 
@@ -68,8 +72,18 @@ def _get_json(url, params=None):
         return None
 
 
-def fetch_opentdb(amount=10):
-    """Chỉ 1 request duy nhất để tránh 429 (nguyên nhân lỗi cũ)."""
+def _classify(subject, semester, exam_type, topic, question, options, answer,
+              explanation, solution, source):
+    return {
+        "subject": subject, "difficulty": "Khá",
+        "semester": semester, "exam_type": exam_type, "topic": topic,
+        "question": question, "options": options, "answer": answer,
+        "explanation": explanation, "solution": solution, "source": source,
+    }
+
+
+def fetch_opentdb(semester, exam_type, amount=10):
+    """1 request duy nhất/chu kỳ để tránh 429 (lỗi cũ do gọi theo category)."""
     out = []
     data = _get_json("https://opentdb.com/api.php", {"amount": amount, "type": "multiple"})
     if not data or data.get("response_code") != 0:
@@ -89,21 +103,16 @@ def fetch_opentdb(amount=10):
                 subject = subj
                 break
         options = _shuffle_options(q.get("correct_answer"), q.get("incorrect_answers", []))
-        out.append({
-            "subject": subject,
-            "difficulty": {"easy": "Dễ", "medium": "Khá", "hard": "Khó"}.get(q.get("difficulty"), "Khá"),
-            "semester": "HK1", "exam_type": "on_tap", "topic": "Trắc nghiệm mở rộng",
-            "question": _clean(q.get("question")),
-            "options": options,
-            "answer": _answer_text(options, q.get("correct_answer")),
-            "explanation": "",
-            "solution": f"Đáp án đúng: {_clean(q.get('correct_answer'))} (nguồn: {_clean(q.get('category'))}).",
-            "source": "Open Trivia DB (opentdb.com)",
-        })
+        out.append(_classify(
+            subject, semester, exam_type, "Trắc nghiệm mở rộng (mạng)",
+            _clean(q.get("question")), options,
+            _answer_text(options, q.get("correct_answer")), "",
+            f"Đáp án đúng: {_clean(q.get('correct_answer'))} (nguồn: {_clean(q.get('category'))}).",
+            "Open Trivia DB (opentdb.com)"))
     return out
 
 
-def fetch_the_trivia_api(limit=10):
+def fetch_the_trivia_api(semester, exam_type, limit=10):
     out = []
     data = _get_json("https://the-trivia-api.com/v2/questions", {"limit": limit})
     if not isinstance(data, list):
@@ -129,21 +138,15 @@ def fetch_the_trivia_api(limit=10):
         options = _shuffle_options(correct, incorrects)
         qtext = q.get("question") or ""
         qtext = qtext.get("text", "") if isinstance(qtext, dict) else str(qtext)
-        out.append({
-            "subject": subject,
-            "difficulty": {"easy": "Dễ", "medium": "Khá", "hard": "Khó"}.get(q.get("difficulty"), "Khá"),
-            "semester": "HK1", "exam_type": "on_tap", "topic": "Trắc nghiệm mở rộng",
-            "question": _clean(qtext),
-            "options": options,
-            "answer": _answer_text(options, correct),
-            "explanation": _clean(q.get("explanation", "")),
-            "solution": f"Đáp án đúng: {_clean(correct)}.",
-            "source": "The Trivia API (the-trivia-api.com)",
-        })
+        out.append(_classify(
+            subject, semester, exam_type, "Trắc nghiệm mở rộng (mạng)",
+            _clean(qtext), options, _answer_text(options, correct),
+            _clean(q.get("explanation", "")), f"Đáp án đúng: {_clean(correct)}.",
+            "The Trivia API (the-trivia-api.com)"))
     return out
 
 
-def fetch_quizapi(limit=10):
+def fetch_quizapi(semester, exam_type, limit=10):
     key = os.getenv("QUIZAPI_KEY", "").strip()
     if not key:
         return []
@@ -172,20 +175,16 @@ def fetch_quizapi(limit=10):
         while len(opts) < 4:
             opts.append("Không có đáp án nào khác")
         random.shuffle(opts)
-        out.append({
-            "subject": "Tin học", "difficulty": "Khá",
-            "semester": "HK1", "exam_type": "on_tap", "topic": "Tin học mở rộng",
-            "question": _clean(q.get("question", "")),
-            "options": opts[:4],
-            "answer": _answer_text(opts[:4], correct_text),
-            "explanation": _clean(q.get("explanation", "")),
-            "solution": f"Đáp án đúng: {correct_text}.",
-            "source": "QuizAPI (quizapi.io)",
-        })
+        out.append(_classify(
+            "Tin học", semester, exam_type, "Tin học mở rộng (mạng)",
+            _clean(q.get("question", "")), opts[:4],
+            _answer_text(opts[:4], correct_text), _clean(q.get("explanation", "")),
+            f"Đáp án đúng: {correct_text}.", "QuizAPI (quizapi.io)"))
     return out
 
 
-def fetch_extra_urls():
+def fetch_extra_urls(semester, exam_type):
+    """URL JSON tự thêm: cách nạp đề thật từ mạng không cần sửa code."""
     out = []
     for url in EXTRA_SOURCE_URLS:
         data = _get_json(url)
@@ -194,26 +193,29 @@ def fetch_extra_urls():
                 if isinstance(item, dict) and item.get("question") and item.get("answer"):
                     item = dict(item)
                     item.setdefault("source", url)
-                    item.setdefault("semester", "HK1")
-                    item.setdefault("exam_type", "on_tap")
-                    item.setdefault("topic", item.get("title", "Đề bổ sung"))
+                    item.setdefault("semester", semester)
+                    item.setdefault("exam_type", exam_type)
+                    item.setdefault("topic", item.get("title", "Đề tải từ mạng"))
+                    item.setdefault("difficulty", "Khá")
                     out.append(item)
         time.sleep(0.5)
     return out
 
 
-def collect_external_questions():
+def collect_network_questions(semester, exam_type):
+    """Gom đề từ mạng cho chu kỳ hiện tại. Nguồn nào lỗi thì bỏ qua."""
     if not ENABLE_OPEN_SOURCES:
-        print("[sources] Nguồn ngoài đang TẮT (ENABLE_OPEN_SOURCES=false); dùng kho đề chương trình.", flush=True)
+        print("[sources] Lấy đề từ mạng đang TẮT (ENABLE_OPEN_SOURCES=false).", flush=True)
         return []
     pool = []
     for fn in (fetch_opentdb, fetch_the_trivia_api, fetch_quizapi, fetch_extra_urls):
         try:
-            got = fn()
+            got = fn(semester, exam_type)
             print(f"[sources] {fn.__name__}: {len(got)} câu", flush=True)
             pool.extend(got)
         except Exception as exc:
             print(f"[sources] Lỗi {fn.__name__}: {exc}", flush=True)
+        time.sleep(0.4)
     return pool
 
 

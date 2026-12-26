@@ -1,21 +1,29 @@
-"""Lịch gửi mới: kho đề lớn theo chương trình, đóng ZIP theo môn, gửi từng cái.
+"""Mô hình Drive-only (theo yêu cầu mới):
 
-Mỗi chu kỳ (mặc định 2 giờ):
-1. Xác định học kỳ + loại đề từ ngày hiện tại (hoặc biến môi trường ghi đè).
-2. Gom kho đề: ngân hàng local + kho chương trình lớp 7 (tham số hoá,
-   sinh hàng trăm biến thể mới) + nguồn ngoài nếu bật.
-3. Chọn đề mới chưa gửi theo từng môn (cân bằng độ khó), đóng 1 ZIP/môn.
-4. (Tuỳ chọn) Tải ZIP lên Google Drive một thư mục duy nhất.
-5. Gửi TỪNG ZIP vào nhóm kèm chú thích; nếu có Drive thì kèm link xem trực tiếp.
+Mỗi chu kỳ:
+1. LẤY ĐỀ TỪ MẠNG (API mở + URL JSON tự thêm) cho đợt học kỳ hiện tại.
+   Đề lấy được đồng thời lưu vào KHO DỰ PHÒNG (reserve_pool) để phòng khi
+   chu kỳ sau lỗi mạng/API.
+2. Nếu mạng không đủ đề cho môn nào: bổ sung từ kho dự phòng đã tải trước.
+   (Không dùng đề tự sinh sẵn nữa; kho dự phòng rỗng thì môn đó tạm trống
+   và sẽ báo lên nhóm ở bước 5 nếu toàn bộ chu kỳ thất bại.)
+3. Đóng 1 ZIP cho MỖI MÔN (nhiều đề cùng môn trong 1 file .zip).
+4. Tải ZIP lên GOOGLE DRIVE đúng thư mục: Môn/Học kỳ (tự tạo nếu chưa có).
+5. Chỉ BÁO LÊN NHÓM bằng tin nhắn văn bản chứa link Drive của từng môn +
+   link thư mục gốc. KHÔNG gửi file trực tiếp vào nhóm nữa.
+6. Nếu có lỗi nghiêm trọng (Drive chưa cấu hình, mạng hỏng + kho dự phòng
+   trống...): gửi đề dự phòng thay thế nếu còn; nếu không còn gì để gửi
+   thì báo lỗi lên nhóm bắt đầu bằng '@all' và ghi log.
+
+Đợt học kỳ tự suy theo tháng (hoặc ép bằng EXAM_MODE):
+  10-11 Giữa kỳ HK1 | 12-1 Cuối kỳ HK1 | 3-4 Giữa kỳ HK2 | 5-6 Cuối kỳ HK2
 """
 import os
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from config import (
-    BATCH_SIZE, DATABASE_PATH, DIFFICULTIES, ENABLE_OPEN_SOURCES,
-    FONT_PATH, OUTPUT_DIR, QUESTION_BANK, SUBJECT_PLAN,
+    BATCH_SIZE, DATABASE_PATH, DIFFICULTIES, FONT_PATH, OUTPUT_DIR, QUESTION_BANK,
 )
 from database import Database
 from duplicate_checker import fingerprint
@@ -24,16 +32,6 @@ from question_engine import SUBJECTS, build_sets, load_bank
 
 
 def current_term(now=None):
-    """Suy ra học kỳ + loại đề theo ngày. Ghi đè bằng EXAM_MODE nếu muốn.
-
-    EXAM_MODE hợp lệ: auto | on_tap | giuaky_hk1 | cuoiky_hk1 | giuaky_hk2 | cuoiky_hk2
-    Lịch năm học VN (gần đúng):
-      - Tháng 9-11: HK1 ôn tập/giữa kỳ (t10-11: giuaky_hk1)
-      - Tháng 12-1: cuoiky_hk1
-      - Tháng 2-4: HK2 ôn tập/giữa kỳ (t3-4: giuaky_hk2)
-      - Tháng 5-6: cuoiky_hk2
-      - Tháng 7-8: ôn tập HK1 (nghỉ hè ôn lại)
-    """
     mode = os.getenv("EXAM_MODE", "auto").strip().lower()
     mapping = {
         "giuaky_hk1": ("HK1", "giuaky"), "cuoiky_hk1": ("HK1", "cuoiky"),
@@ -52,58 +50,61 @@ def current_term(now=None):
         return "HK2", "giuaky"
     if m in (5, 6):
         return "HK2", "cuoiky"
-    if m in (2, 7, 8):
-        return "HK1", "on_tap"
-    return "HK1", "on_tap"  # tháng 9
+    return "HK1", "on_tap"
 
 
-def _count_usable(bank, db, semester, exam_type):
-    counts = Counter()
-    seen = set()
-    for item in bank:
-        if not all(item.get(k) for k in ("subject", "difficulty", "question", "answer")):
-            continue
-        if item["subject"] not in SUBJECTS:
-            continue
-        if item.get("semester", "HK1") != semester or item.get("exam_type", "on_tap") != exam_type:
-            continue
-        fp = fingerprint(item)
-        if fp in seen or db.seen(fp):
-            continue
-        seen.add(fp)
-        counts[item["subject"]] += 1
-    return counts
+def _plan_per_subject():
+    base = max(1, BATCH_SIZE // len(SUBJECTS))
+    plan = {s: base for s in SUBJECTS}
+    for s in SUBJECTS[: BATCH_SIZE - base * len(SUBJECTS)]:
+        plan[s] += 1
+    return plan
 
 
-def gather_bank(db, semester, exam_type):
-    """Gom kho đề lớn: local + chương trình lớp 7 + nguồn ngoài (nếu bật)."""
+def gather_network_bank(db, semester, exam_type):
+    """Lấy đề từ mạng + ngân hàng local, lưu bản sao vào kho dự phòng."""
     try:
         bank = load_bank(QUESTION_BANK)
     except FileNotFoundError:
         bank = []
     print(f"[gather] Ngân hàng local: {len(bank)} câu", flush=True)
 
-    if ENABLE_OPEN_SOURCES:
-        try:
-            from question_sources import collect_external_questions, save_pool_cache
-            external = collect_external_questions()
-            save_pool_cache(external)
-            bank = bank + external
-            print(f"[gather] Sau khi lấy từ các nguồn API mở: {len(bank)} câu", flush=True)
-        except Exception as exc:
-            print(f"[gather] Lỗi khi lấy nguồn ngoài (vẫn chạy tiếp): {exc}", flush=True)
+    network = []
+    try:
+        from question_sources import collect_network_questions, save_pool_cache
+        network = collect_network_questions(semester, exam_type)
+        save_pool_cache(network)
+    except Exception as exc:
+        print(f"[gather] Lỗi khi lấy đề từ mạng (sẽ dùng kho dự phòng): {exc}", flush=True)
 
-    # Kho đề chương trình: sinh đủ lớn để luôn có đề mới cho đợt hiện tại.
-    # Số lượng tính theo nhu cầu: mỗi môn cần tối đa per_subject câu mới.
-    from curriculum_bank import generate_pool
-    per_subject = max(5, BATCH_SIZE // max(1, len(SUBJECTS)) + 2)
-    pool = generate_pool(SUBJECTS, DIFFICULTIES, semester, exam_type,
-                         per_subject=max(120, per_subject * 12))
-    bank = bank + pool
-    counts = _count_usable(bank, db, semester, exam_type)
-    print(f"[gather] Kho chương trình {semester}/{exam_type}: tổng {len(bank)} câu; "
-          f"đề mới theo môn: {dict(counts)}", flush=True)
-    return bank
+    if network:
+        try:
+            import reserve_pool
+            added = reserve_pool.add_items(network)
+            print(f"[gather] Đã lưu {added} câu từ mạng vào kho dự phòng "
+                  f"(tổng kho: {reserve_pool.size()}).", flush=True)
+        except Exception as exc:
+            print(f"[gather] Lưu kho dự phòng lỗi (bỏ qua): {exc}", flush=True)
+
+    return bank + network
+
+
+def _top_up_from_reserve(db, chosen_by_subject, semester, exam_type, plan):
+    """Môn nào thiếu đề từ mạng thì lấy thêm từ kho dự phòng đã tải trước."""
+    import reserve_pool
+    topped = []
+    for subject in SUBJECTS:
+        need = plan[subject] - len(chosen_by_subject.get(subject, []))
+        if need <= 0:
+            continue
+        exclude = {it["fingerprint"] for items in chosen_by_subject.values() for it in items}
+        extra = reserve_pool.take(subject, semester, exam_type, need, exclude)
+        for it in extra:
+            it["fingerprint"] = fingerprint(it)
+            chosen_by_subject.setdefault(subject, []).append(it)
+        if extra:
+            topped.append(f"{subject}: +{len(extra)} từ kho dự phòng")
+    return topped
 
 
 def run_cycle():
@@ -111,74 +112,121 @@ def run_cycle():
     semester, exam_type = current_term()
     exam_label = {"on_tap": "Ôn tập", "giuaky": "Giữa kỳ", "cuoiky": "Cuối kỳ"}[exam_type]
     term_label = "Học kỳ 1" if semester == "HK1" else "Học kỳ 2"
-    print(f"[cycle] Đợt gửi: {exam_label} {term_label} ({semester}/{exam_type})", flush=True)
+    print(f"[cycle] Đợt: {exam_label} {term_label} ({semester}/{exam_type})", flush=True)
 
     db = Database(DATABASE_PATH)
-    sent_files = []
+    uploaded = []  # (subject, zip_path, drive_link, n_items)
+    errors = []
+
+    from zalo_api import ZaloBot
+    from config import ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID
+    zalo = ZaloBot(ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID)
+
     try:
-        bank = gather_bank(db, semester, exam_type)
-        per_subject = max(5, BATCH_SIZE // len(SUBJECTS))
-        # phân bổ theo SUBJECT_PLAN nếu có (tổng = BATCH_SIZE), chia đều cho 8 môn
-        plan = {}
-        base = BATCH_SIZE // len(SUBJECTS)
-        for s in SUBJECTS:
-            plan[s] = base
-        # bù phần lẻ vào các môn đầu
-        for s in SUBJECTS[: BATCH_SIZE - base * len(SUBJECTS)]:
-            plan[s] += 1
-
-        chosen_by_subject = build_sets(bank, db, SUBJECTS, semester, exam_type,
-                                       per_subject=per_subject, difficulties=DIFFICULTIES)
-        # nếu môn nào thiếu (hiếm khi xảy ra vì kho chương trình sinh dư), ghi log
+        plan = _plan_per_subject()
+        bank = gather_network_bank(db, semester, exam_type)
+        chosen = build_sets(bank, db, SUBJECTS, semester, exam_type,
+                            per_subject=max(plan.values()), difficulties=DIFFICULTIES)
+        # cắt đúng số lượng kế hoạch cho từng môn
         for subject in SUBJECTS:
-            need = plan[subject]
-            got = len(chosen_by_subject.get(subject, []))
-            if got < need:
-                print(f"[cycle] Môn {subject}: cần {need}, kho mới có {got} (sẽ gửi từng đó)", flush=True)
+            chosen[subject] = chosen.get(subject, [])[: plan[subject]]
 
-        from zalo_api import ZaloBot
-        from config import ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID
-        zalo = ZaloBot(ZALO_BOT_TOKEN, ZALO_GROUP_CHAT_ID)
+        topped = _top_up_from_reserve(db, chosen, semester, exam_type, plan)
+        if topped:
+            print("[cycle] Bổ sung dự phòng: " + "; ".join(topped), flush=True)
 
         import google_drive
-        drive_on = google_drive.drive_enabled()
-        folder_link = google_drive.folder_link() if drive_on else ""
+        if not google_drive.drive_enabled():
+            raise RuntimeError(
+                "Google Drive chưa được cấu hình (cần GOOGLE_DRIVE_ENABLED=true, "
+                "GOOGLE_DRIVE_FOLDER_ID và GOOGLE_SERVICE_ACCOUNT_JSON trên Render).")
 
-        total_sent_items = 0
         for subject in SUBJECTS:
-            items = chosen_by_subject.get(subject, [])
+            items = chosen.get(subject, [])
             if not items:
+                errors.append(f"Môn {subject}: chưa có đề từ mạng và kho dự phòng đang trống")
                 continue
             zip_path = make_subject_zip(subject, semester, items, OUTPUT_DIR, FONT_PATH)
-            size_mb = Path(zip_path).stat().st_size / (1024 * 1024)
-            if size_mb > 50:
-                raise RuntimeError(f"ZIP {subject} {size_mb:.2f} MB vượt giới hạn 50MB.")
-            caption = (
-                f"📚 {subject.upper()} — {exam_label} {term_label} (lớp 7)\n"
-                f"Gồm {len(items)} bộ đề + file đáp án riêng trong ZIP.\n"
-                f"Nguồn: Kho đề Zalo Study Bot"
-            )
-            drive_link = google_drive.upload_file(zip_path) if drive_on else None
-            if drive_link:
-                caption += f"\n🔗 Xem/tải trên Google Drive: {drive_link}"
-            zalo.send_file(zip_path, caption)
+            link = google_drive.upload_file(zip_path, subject, semester, exam_type)
+            if not link:
+                raise RuntimeError(f"Không tải được ZIP môn {subject} lên Google Drive.")
             db.mark_sent(items, started)
-            total_sent_items += len(items)
-            sent_files.append(zip_path)
-            print(f"[cycle] Đã gửi ZIP {subject}: {len(items)} bộ ({zip_path})", flush=True)
+            uploaded.append((subject, zip_path, link, len(items)))
+            print(f"[cycle] Drive: {subject} -> {link}", flush=True)
 
-        if drive_on and folder_link:
-            try:
-                zalo.send_text(
-                    f"🗂️ Toàn bộ kho đề {exam_label} {term_label} lớp 7 được lưu tại Google Drive:\n{folder_link}\n"
-                    "Mở link để xem trực tiếp hoặc tải về từng môn.")
-            except Exception as exc:
-                print(f"[cycle] Gửi link thư mục Drive lỗi (bỏ qua): {exc}", flush=True)
+        if not uploaded:
+            raise RuntimeError("Không môn nào có đề để tải lên Drive trong chu kỳ này.")
 
-        db.log_run(started, ";".join(sent_files), "success",
-                   f"{exam_label} {term_label}: {total_sent_items} bộ đề, {len(sent_files)} ZIP")
-        print(f"[{started}] Đã gửi {len(sent_files)} ZIP ({total_sent_items} bộ đề) {exam_label} {term_label}.", flush=True)
+        # Báo lên nhóm bằng LINK (không gửi file trực tiếp)
+        lines = [
+            f"📚 Đề {exam_label} {term_label} lớp 7 — đã cập nhật trên Google Drive",
+            "Mỗi môn là 1 file ZIP (gồm nhiều đề + đáp án). Bấm link để xem/tải:",
+        ]
+        for subject, _zp, link, n in uploaded:
+            lines.append(f"• {subject} ({n} đề): {link}")
+        root = google_drive.root_folder_link()
+        if root:
+            lines.append(f"🗂️ Kho đề đầy đủ theo môn/học kỳ: {root}")
+        if errors:
+            lines.append("⚠️ Lưu ý: " + "; ".join(errors))
+        zalo.send_text("\n".join(lines)[:2000])
+
+        db.log_run(started, ";".join(z for _s, z, _l, _n in uploaded), "success",
+                   f"{exam_label} {term_label}: {sum(n for *_x, n in uploaded)} đề, {len(uploaded)} ZIP lên Drive")
+        print(f"[{started}] Đã tải {len(uploaded)} ZIP lên Drive và báo link vào nhóm.", flush=True)
+
     except Exception as exc:
-        db.log_run(started, ";".join(sent_files), "error", repr(exc))
-        print(f"[{started}] LỖI: {exc}", flush=True)
+        msg = repr(exc)
+        print(f"[{started}] LỖI chu kỳ: {exc}", flush=True)
+        errors.append(msg)
+        # Thử gửi đề DỰ PHÒNG đã tải trước (chỉ khi lỗi không phải do Drive
+        # chưa cấu hình thì vẫn tải được lên Drive). Nếu Drive hỏng thì báo @all.
+        recovered = _try_reserve_cycle(db, zalo, semester, exam_type, exam_label, term_label, started)
+        if not recovered:
+            try:
+                zalo.send_alert(
+                    f"Bot không gửi được đề đợt {exam_label} {term_label} lớp 7.\n"
+                    f"Lỗi: {msg}\n"
+                    "Vui lòng kiểm tra lại cấu hình Google Drive/mạng trên Render. "
+                    "Bot sẽ tự thử lại ở chu kỳ sau.")
+            except Exception as alert_exc:
+                print(f"[cycle] Gửi tin báo lỗi @all cũng lỗi: {alert_exc}", flush=True)
+        db.log_run(started, ";".join(z for _s, z, _l, _n in uploaded), "error", msg)
         raise
+
+
+def _try_reserve_cycle(db, zalo, semester, exam_type, exam_label, term_label, started):
+    """Khi chu kỳ chính lỗi: đóng ZIP từ kho dự phòng và tải lên Drive."""
+    try:
+        import google_drive
+        if not google_drive.drive_enabled():
+            return False
+        import reserve_pool
+        plan = _plan_per_subject()
+        sent_any = False
+        lines = [
+            f"📚 Đề {exam_label} {term_label} lớp 7 (từ kho dự phòng đã tải trước)",
+            "Chu kỳ này mạng/Drive gặp sự cố nên bot gửi đề dự phòng:",
+        ]
+        for subject in SUBJECTS:
+            items = reserve_pool.take(subject, semester, exam_type, plan[subject], set())
+            # bỏ qua đề đã từng gửi
+            items = [it for it in items if not db.seen(fingerprint(it))]
+            if not items:
+                continue
+            for it in items:
+                it["fingerprint"] = fingerprint(it)
+            zip_path = make_subject_zip(subject, semester, items, OUTPUT_DIR, FONT_PATH)
+            link = google_drive.upload_file(zip_path, subject, semester, exam_type)
+            if not link:
+                continue
+            db.mark_sent(items, started)
+            lines.append(f"• {subject} ({len(items)} đề): {link}")
+            sent_any = True
+        if sent_any:
+            zalo.send_text("\n".join(lines)[:2000])
+            print("[cycle] Đã gửi đề dự phòng thay thế lên Drive.", flush=True)
+        return sent_any
+    except Exception as exc:
+        print(f"[cycle] Gửi đề dự phòng cũng lỗi: {exc}", flush=True)
+        return False
