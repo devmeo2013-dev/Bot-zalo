@@ -268,7 +268,10 @@ def main():
     scheduler.add_job(run_cycle, "interval", hours=INTERVAL_HOURS, id="send_exam_bundle", max_instances=1, coalesce=True, misfire_grace_time=900)
     print(f"Zalo Study Bot đang chạy: mỗi {INTERVAL_HOURS} giờ.", flush=True)
     if SEND_ON_START:
-        run_cycle()
+        try:
+            run_cycle()
+        except Exception as exc:
+            print(f"[main] Chu kỳ khởi động lỗi nhưng bot vẫn chạy tiếp: {exc!r}", flush=True)
     try:
         scheduler.start()
     except (KeyboardInterrupt, SystemExit):
