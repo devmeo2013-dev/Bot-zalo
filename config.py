@@ -36,6 +36,12 @@ EXAM_MODE = os.getenv("EXAM_MODE", "auto").strip().lower()
 GOOGLE_DRIVE_ENABLED = os.getenv("GOOGLE_DRIVE_ENABLED", "false").lower() == "true"
 GOOGLE_DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
 GOOGLE_SERVICE_ACCOUNT_JSON = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+# OAuth nguoi dung (refresh token): Service Account khong co quota luu tru
+# tren My Drive ca nhan nen upload bi Google chan 403. Khi co du
+# GOOGLE_OAUTH_CLIENT_ID/SECRET/REFRESH_TOKEN thi bot uu tien OAuth.
+GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+GOOGLE_OAUTH_CLIENT_SECRET = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+GOOGLE_OAUTH_REFRESH_TOKEN = os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN", "").strip()
 # Kho dự phòng offline (đề đã tải từ mạng trước đó, dùng khi chu kỳ lỗi).
 RESERVE_POOL_PATH = os.getenv("RESERVE_POOL_PATH", "data/reserve_pool.json")
 
