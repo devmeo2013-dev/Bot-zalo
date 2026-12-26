@@ -145,6 +145,50 @@ def upload_via_service_account(local_path, subject, semester, exam_type):
 
 
 # ---------------------------------------------------------------------------
+# OAuth người dùng (refresh token) - đường chính trên My Drive cá nhân
+# ---------------------------------------------------------------------------
+def _oauth_service():
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+    refresh_token = os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN", "").strip()
+    if not (client_id and client_secret and refresh_token):
+        return None
+    try:
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+    except ImportError:
+        print("[drive] Thiếu thư viện google-auth (requirements chưa cài?).", flush=True)
+        return None
+    creds = Credentials(
+        token=None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=client_secret,
+        scopes=["https://www.googleapis.com/auth/drive"],
+    )
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+
+def upload_via_oauth(local_path, subject, semester, exam_type):
+    service = _oauth_service()
+    if service is None:
+        return None
+    from googleapiclient.http import MediaFileUpload
+    parent = _ensure_path(service, subject, semester, exam_type)
+    media = MediaFileUpload(local_path, resumable=True)
+    meta = {"name": os.path.basename(local_path), "parents": [parent]}
+    created = service.files().create(body=meta, media_body=media, fields="id").execute()
+    fid = created.get("id")
+    try:
+        service.permissions().create(
+            fileId=fid, body={"type": "anyone", "role": "reader"}, fields="id").execute()
+    except Exception:
+        pass
+    return _public_link(fid) if fid else None
+
+
+# ---------------------------------------------------------------------------
 # rclone (dự phòng khi máy đã cấu hình remote)
 # ---------------------------------------------------------------------------
 def upload_via_rclone(local_path, subject, semester, exam_type):
@@ -171,6 +215,13 @@ def upload_file(local_path, subject, semester, exam_type):
     if not drive_enabled():
         print("[drive] Google Drive chưa bật (GOOGLE_DRIVE_ENABLED/FOLDER_ID).", flush=True)
         return None
+    # OAuth bằng tài khoản người dùng là đường chính: file thuộc quota của
+    # chính chủ Drive. Service Account chỉ còn là dự phòng (trên My Drive cá
+    # nhân Google chặn 403 storageQuotaExceeded, trên Shared Drive thì OK).
+    link = upload_via_oauth(local_path, subject, semester, exam_type)
+    if link:
+        print(f"[drive] Đã tải {os.path.basename(local_path)} -> {subject}/{semester}/{exam_type} (OAuth)", flush=True)
+        return link
     link = upload_via_service_account(local_path, subject, semester, exam_type)
     if link:
         print(f"[drive] Đã tải {os.path.basename(local_path)} -> {subject}/{semester}/{exam_type}", flush=True)
@@ -179,5 +230,5 @@ def upload_file(local_path, subject, semester, exam_type):
     if link:
         print(f"[drive] Đã tải (rclone) {os.path.basename(local_path)}", flush=True)
         return link
-    print("[drive] Chưa cấu hình Service Account/rclone nên không tải lên được.", flush=True)
+    print("[drive] Chưa cấu hình được OAuth/Service Account/rclone nên không tải lên được.", flush=True)
     return None
