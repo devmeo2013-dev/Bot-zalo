@@ -1,22 +1,24 @@
 """Google Drive: lưu đề theo cây thư mục Môn -> Học kỳ -> Loại đề.
 
-Cấu trúc trên Drive của bạn (bot tự tạo nếu chưa có):
-  Zalo Study Bot - Lop 7/            <- GOOGLE_DRIVE_FOLDER_ID (thư mục gốc của bạn)
-    Toan/  Ngu van/  Tieng Anh/  Khoa hoc tu nhien/
-    Lich su va Dia ly/  Tin hoc/  Cong nghe/  GDCD/
-      HK1_On tap | HK1_Giua ky | HK1_Cuoi ky | HK2_On tap | HK2_Giua ky | HK2_Cuoi ky
+Cấu trúc trên Drive của bạn (đã tạo sẵn, bot dùng đúng tên này):
+  Đề ôn lớp 7/                      <- GOOGLE_DRIVE_FOLDER_ID (thư mục gốc của bạn)
+    Đề toán/  Đề ngữ văn/  Đề tiếng anh/  Đề khoa học/
+    Đề lịch sử và địa lý/  Đề tin học/  Đề công nghệ/  Đề GDCD/
+      Giữa kỳ 1 | Cuối kỳ 1 | Giữa kỳ 2 | Cuối kỳ 2 | Ôn tập
 
-Tên thư mục không dấu để tránh lỗi mã hoá URL khi chia sẻ link.
+Tên thư mục giữ nguyên tiếng Việt có dấu đúng như trên Drive của bạn
+để bot không tạo thêm cây thư mục trùng song song.
 
 Cách bật (làm MỘT lần):
-1. Tạo thư mục gốc "Zalo Study Bot - Lop 7" trên Drive của bạn.
+1. Tạo thư mục gốc "Đề ôn lớp 7" trên Drive của bạn.
 2. Chuột phải thư mục gốc -> Chia sẻ -> "Bất kỳ ai có đường dẫn" -> Người xem.
 3. Copy ID thư mục (phần sau /folders/ trong URL) -> GOOGLE_DRIVE_FOLDER_ID.
 4. Tạo Service Account (Google Cloud Console -> IAM -> Service Accounts),
    bật Drive API, tạo key JSON, rồi chia sẻ THƯ MỤC GỐC cho email của
    Service Account với quyền Người chỉnh sửa. Dán toàn bộ nội dung JSON
    vào GOOGLE_SERVICE_ACCOUNT_JSON trên Render (không gửi qua chat/GitHub).
-5. Đặt GOOGLE_DRIVE_ENABLED=true. Bot sẽ tự tạo thư mục con và tải ZIP lên.
+5. Đặt GOOGLE_DRIVE_ENABLED=true. Bot sẽ tải ZIP vào đúng thư mục môn/học kỳ
+   đã có; nếu thiếu thư mục con thì bot tự tạo đúng tên như trên.
 
 Thiếu Service Account/rclone -> upload_file trả None và scheduler sẽ báo
 lỗi lên nhóm (không gửi file trực tiếp nữa, đúng yêu cầu Drive-only).
@@ -28,23 +30,23 @@ import subprocess
 import unicodedata
 
 SUBJECT_FOLDERS = {
-    "Toán": "Toan",
-    "Ngữ văn": "Ngu van",
-    "Tiếng Anh": "Tieng Anh",
-    "Khoa học tự nhiên": "Khoa hoc tu nhien",
-    "Lịch sử và Địa lý": "Lich su va Dia ly",
-    "Tin học": "Tin hoc",
-    "Công nghệ": "Cong nghe",
+    "Toán": "Đề toán",
+    "Ngữ văn": "Đề ngữ văn",
+    "Tiếng Anh": "Đề tiếng anh",
+    "Khoa học tự nhiên": "Đề khoa học",
+    "Lịch sử và Địa lý": "Đề lịch sử và địa lý",
+    "Tin học": "Đề tin học",
+    "Công nghệ": "Đề công nghệ",
     "GDCD": "GDCD",
 }
 
 EXAM_FOLDERS = {
-    ("HK1", "on_tap"): "HK1_On tap",
-    ("HK1", "giuaky"): "HK1_Giua ky",
-    ("HK1", "cuoiky"): "HK1_Cuoi ky",
-    ("HK2", "on_tap"): "HK2_On tap",
-    ("HK2", "giuaky"): "HK2_Giua ky",
-    ("HK2", "cuoiky"): "HK2_Cuoi ky",
+    ("HK1", "on_tap"): "Ôn tập",
+    ("HK1", "giuaky"): "Giữa kỳ 1",
+    ("HK1", "cuoiky"): "Cuối kỳ 1",
+    ("HK2", "on_tap"): "Ôn tập",
+    ("HK2", "giuaky"): "Giữa kỳ 2",
+    ("HK2", "cuoiky"): "Cuối kỳ 2",
 }
 
 
@@ -74,7 +76,7 @@ def subject_folder(subject):
 
 
 def exam_folder(semester, exam_type):
-    return EXAM_FOLDERS.get((semester, exam_type), f"{semester}_On tap")
+    return EXAM_FOLDERS.get((semester, exam_type), "Ôn tập")
 
 
 def _ascii(text):
